@@ -4,6 +4,8 @@
 
 A local-first workspace for learning English. This public edition incorporates the recent vocabulary progress, clause analysis, speaking conversation and listening alignment engines from the latest study site, with a standalone bilingual interface and openly licensed learning material.
 
+![Public demo of the bilingual learning interface](docs/preview.png)
+
 ## What you can do
 
 - Browse 1,504 core and 5,406 extended English vocabulary entries with Chinese definitions and pronunciation where available. Search, reveal meanings, mark your mastery and back up progress.
