@@ -7,16 +7,13 @@
  *   getRecord(deck, word)           单条记录或 null
  *   summary(deck?)                  各状态计数，用于进度条
  *   daily(deck?, { days })          每日学习情况：今日新学 / 复习、连续天数、近 N 天
- *   record({ deck, word, status })  记一次（已会（斩）/ 模糊 / 不认识）
+ *   record({ deck, word, status })  记一次（已会（斩）/ 模糊 / 不认识 / 反复不会）
  *   remove(deck, word)              删除一条
  *   clear(deck?)                    清空某个词库或全部
  *   exportJson() / importJson()     备份与合并导入
  *   subscribe(listener)             订阅变更，返回取消订阅函数
  *
- * 存储：localStorage 键 iball_vocab_recite_v1，必须在本脚本之前引入
- * account-store.js —— 它会按账号隔离键名，并在登录状态下把变更同步到
- * ./api/progress（POST 合并），所以同一账号在其他设备也能读到这批记录。
- * 未登录或静态镜像下写入的仍是同一个键，只是不跨设备同步。
+ * Local-only progress stored by the browser.
  */
 (function () {
   "use strict";
@@ -24,8 +21,8 @@
   const STORAGE_KEY = "iball_vocab_recite_v1";
   const HISTORY_LIMIT = 500;
   // known 就是词卡上的「斩」：这个词已经会了，之后不再进每日任务。
-  const STATUSES = { known: "已会", fuzzy: "模糊", unknown: "不认识" };
-  const STATUS_BADGES = { known: "已斩", fuzzy: "模糊", unknown: "不认识" };
+  const STATUSES = { known: "已会", fuzzy: "模糊", unknown: "不认识", repeated: "反复不会" };
+  const STATUS_BADGES = { ...STATUSES, known: "已斩" };
   const STATUS_KEYS = Object.keys(STATUSES);
 
   const listeners = new Set();
@@ -33,7 +30,7 @@
   let memoryRaw = null;
 
   function emptyState() {
-    return { version: 1, updatedAt: "", records: {}, history: [] };
+    return { version: 1, updatedAt: "", records: {}, history: [], stars: {} };
   }
 
   function normalizeKey(value) {
@@ -53,13 +50,15 @@
       return state;
     }
     state.updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt : "";
+    if (raw.stars && typeof raw.stars === "object") state.stars = { ...raw.stars };
     if (raw.records && typeof raw.records === "object") {
-      for (const [id, value] of Object.entries(raw.records)) {
+      for (const value of Object.values(raw.records)) {
         if (!value || typeof value !== "object" || !value.word) {
           continue;
         }
         const status = STATUS_KEYS.includes(value.status) ? value.status : "fuzzy";
-        state.records[id] = {
+        const id = recordId(value.deck, value.word);
+        const entry = {
           deck: String(value.deck || "unknown"),
           word: String(value.word),
           status,
@@ -68,12 +67,26 @@
           lastAt: value.lastAt || value.firstAt || "",
           source: value.source ? String(value.source) : "",
         };
+        if (value.streak) entry.streak = Number(value.streak);
+        if (typeof value.studyDays === "string") {
+          rememberStudyDays(entry, splitStudyDays(value));
+        }
+        if (typeof value.knownStudyDays === "string") {
+          rememberKnownStudyDays(entry, value.knownStudyDays.split(","));
+        }
+        rememberDifficulty(entry, value);
+        state.records[id] = entry;
       }
     }
     if (Array.isArray(raw.history)) {
-      state.history = raw.history
-        .filter((item) => item && item.word && STATUS_KEYS.includes(item.status))
-        .slice(-HISTORY_LIMIT);
+      state.history = raw.history.filter(
+        (item) => item && item.word && STATUS_KEYS.includes(item.status),
+      );
+      for (const item of state.history) {
+        const entry = state.records[recordId(item.deck, item.word)];
+        if (entry) rememberDifficulty(entry, null, item.status, item.at);
+      }
+      trimHistory(state);
     }
     return state;
   }
@@ -104,13 +117,29 @@
   }
 
   function writeState(state) {
-    memory = state;
-    memoryRaw = JSON.stringify(state);
+    const text = JSON.stringify(state);
     try {
-      window.localStorage.setItem(STORAGE_KEY, memoryRaw);
+      window.localStorage.setItem(STORAGE_KEY, text);
+      if (window.localStorage.getItem(STORAGE_KEY) !== text) return false;
     } catch {
-      // 隐私模式或配额不足时保留内存副本，页面功能照常。
+      return false;
     }
+    memory = state;
+    memoryRaw = text;
+    return true;
+  }
+
+  function changeState(edit) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const state = sanitizeState(readState());
+      const result = edit(state);
+      if (!result) return null;
+      if (writeState(state)) {
+        emit();
+        return result;
+      }
+    }
+    return null;
   }
 
   function emit() {
@@ -135,6 +164,7 @@
     const state = readState();
     return {
       version: state.version,
+      stars: { ...state.stars },
       updatedAt: state.updatedAt,
       records: Object.values(state.records).map((item) => ({ ...item })),
       history: state.history.map((item) => ({ ...item })),
@@ -155,7 +185,7 @@
   }
 
   function summary(deck) {
-    const totals = { total: 0, known: 0, fuzzy: 0, unknown: 0, reviews: 0 };
+    const totals = { total: 0, known: 0, fuzzy: 0, unknown: 0, repeated: 0, reviews: 0 };
     for (const item of Object.values(readState().records)) {
       if (deck && item.deck !== deck) {
         continue;
@@ -170,6 +200,8 @@
   }
 
   function localDayKey(value) {
+    if (!value) return "";
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
     const date = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(date.getTime())) {
       return "";
@@ -178,12 +210,100 @@
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }
 
+  function splitStudyDays(record) {
+    return typeof record?.studyDays === "string" ? record.studyDays.split(",") : [];
+  }
+
+  function rememberStudyDays(record, days) {
+    const first = localDayKey(record.firstAt);
+    const last = localDayKey(record.lastAt);
+    const extra = [...new Set([...splitStudyDays(record), ...days])].filter(
+      (day) => /^\d{4}-\d{2}-\d{2}$/.test(day) && day !== first && day !== last,
+    );
+    if (extra.length) record.studyDays = extra.sort().join(",");
+    else delete record.studyDays;
+  }
+
+  function rememberKnownStudyDays(record, days) {
+    const valid = [...new Set(days)].filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day));
+    if (valid.length) record.knownStudyDays = valid.sort().join(",");
+  }
+
+  function knownDays(record) {
+    const saved = record?.knownStudyDays?.split(",") || [];
+    return record?.status === "known" ? [...saved, localDayKey(record.lastAt)] : saved;
+  }
+
+  // Preserve dates even after the rolling list of 500 detailed reviews expires.
+  function rememberDifficulty(entry, prior, status = entry.status, at = entry.lastAt) {
+    for (const key of ["fuzzy", "unknown"]) {
+      const field = key + "Days";
+      const days = new Set([entry, prior].flatMap((item) => String(item?.[field] || "").split(","))
+        .filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)));
+      if (status === key || (key === "unknown" && status === "repeated")) {
+        const day = localDayKey(at);
+        if (day) days.add(day);
+      }
+      if (days.size) entry[field] = [...days].sort().join(",");
+    }
+    const count = Math.max(Number(entry.misses) || 0, Number(prior?.misses) || 0,
+      entry.unknownDays?.split(",").length || 0);
+    if (count) entry.misses = count;
+  }
+
+  function setStar(word, enabled) {
+    const key = "word:" + normalizeKey(word);
+    return changeState((state) => {
+      const now = new Date().toISOString();
+      if (enabled) state.stars[key] = now;
+      else delete state.stars[key];
+      state.updatedAt = now;
+      return true;
+    });
+  }
+
+  function trimHistory(state) {
+    const overflow = state.history.length - HISTORY_LIMIT;
+    if (overflow <= 0) return;
+    for (const item of state.history.splice(0, overflow)) {
+      const record = state.records[recordId(item.deck, item.word)];
+      if (!record) continue;
+      const day = localDayKey(item.at);
+      rememberStudyDays(record, [day]);
+      if (item.status === "known") rememberKnownStudyDays(record, [...knownDays(record), day]);
+    }
+  }
+
+  function studyDaysByWord(deck, { knownOnly = false } = {}) {
+    const state = readState();
+    const byWord = new Map();
+    const add = (word, day) => {
+      if (!day) return;
+      const key = normalizeKey(word);
+      if (!byWord.has(key)) byWord.set(key, new Set());
+      byWord.get(key).add(day);
+    };
+
+    for (const record of Object.values(state.records)) {
+      if (deck && record.deck !== deck) continue;
+      const days = knownOnly
+        ? knownDays(record)
+        : [localDayKey(record.firstAt), localDayKey(record.lastAt), ...splitStudyDays(record)];
+      for (const day of days) add(record.word, day);
+    }
+    for (const item of state.history) {
+      if ((deck && item.deck !== deck) || (knownOnly && item.status !== "known")) continue;
+      add(item.word, localDayKey(item.at));
+    }
+    return byWord;
+  }
+
   function shiftDay(date, offset) {
     return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset);
   }
 
   /**
-   * 每日学习情况。封神之路的「恋练有词」面板直接吃这一份，不用自己数历史。
+   * 每日学习情况。
    *
    * 口径：
    *   · 新学 = 某个词的 firstAt 落在今天；
@@ -209,7 +329,7 @@
     function bucketFor(dayKey) {
       let bucket = perDay.get(dayKey);
       if (!bucket) {
-        bucket = { total: 0, known: 0, fuzzy: 0, unknown: 0 };
+        bucket = { total: 0, known: 0, fuzzy: 0, unknown: 0, repeated: 0 };
         perDay.set(dayKey, bucket);
       }
       return bucket;
@@ -242,6 +362,7 @@
       known: 0,
       fuzzy: 0,
       unknown: 0,
+      repeated: 0,
     };
     const newWordsToday = records.filter(
       (item) => localDayKey(item.firstAt) === todayKey,
@@ -266,6 +387,7 @@
         known: 0,
         fuzzy: 0,
         unknown: 0,
+        repeated: 0,
       };
       days.push({
         date: dayKey,
@@ -279,6 +401,7 @@
     let known = 0;
     let fuzzy = 0;
     let unknown = 0;
+    let repeated = 0;
     let reviews = 0;
     for (const item of records) {
       if (item.status === "known") {
@@ -287,6 +410,8 @@
         fuzzy += 1;
       } else if (item.status === "unknown") {
         unknown += 1;
+      } else if (item.status === "repeated") {
+        repeated += 1;
       }
       reviews += item.reviews || 0;
     }
@@ -302,6 +427,7 @@
         known: todayBucket.known,
         fuzzy: todayBucket.fuzzy,
         unknown: todayBucket.unknown,
+        repeated: todayBucket.repeated,
       },
       streak,
       totals: {
@@ -309,6 +435,7 @@
         known,
         fuzzy,
         unknown,
+        repeated,
         reviews,
         remaining: Math.max(records.length - known, 0),
       },
@@ -316,69 +443,64 @@
     };
   }
 
-  function record({ deck, word, status, reviewedAt, source } = {}) {
+  function record({ deck, word, status, reviewedAt, source, prior } = {}) {
     const key = normalizeKey(word);
-    const state = sanitizeState(readState());
     if (!key || !STATUS_KEYS.includes(status)) {
       return null;
     }
     const id = recordId(deck, key);
     const at = reviewedAt || new Date().toISOString();
-    const existing = state.records[id];
-    state.records[id] = {
-      deck: String(deck || "unknown"),
-      word: String(word || key).trim(),
-      status,
-      reviews: (existing?.reviews || 0) + 1,
-      firstAt: existing?.firstAt || at,
-      lastAt: at,
-      source: source ? String(source) : existing?.source || "",
-    };
-    state.history.push({
-      deck: String(deck || "unknown"),
-      word: key,
-      status,
-      at,
+    return changeState((state) => {
+      const existing = state.records[id] || (prior?.deck === deck && normalizeKey(prior.word) === key ? prior : null);
+      const record = {
+        deck: String(deck || "unknown"),
+        word: String(word || key).trim(),
+        status,
+        reviews: (existing?.reviews || 0) + 1,
+        firstAt: existing?.firstAt || at,
+        lastAt: at,
+        source: source ? String(source) : existing?.source || "",
+      };
+      if (status === "known") record.streak = (existing?.streak || 0) + 1;
+      if (status === "unknown" || status === "repeated") {
+        record.misses = (existing?.misses || 0) + 1;
+      }
+      rememberDifficulty(record, existing);
+      rememberStudyDays(record, [...splitStudyDays(existing), localDayKey(existing?.lastAt)]);
+      rememberKnownStudyDays(record, knownDays(existing));
+      state.records[id] = record;
+      state.history.push({ deck: record.deck, word: key, status, at });
+      trimHistory(state);
+      state.updatedAt = at;
+      return { ...record };
     });
-    state.history = state.history.slice(-HISTORY_LIMIT);
-    state.updatedAt = at;
-    writeState(state);
-    emit();
-    return { ...state.records[id] };
   }
 
   function remove(deck, word) {
-    const state = sanitizeState(readState());
     const id = recordId(deck, word);
-    if (!state.records[id]) {
-      return false;
-    }
-    delete state.records[id];
-    state.history = state.history.filter(
-      (item) => !(item.deck === String(deck || "unknown") && item.word === normalizeKey(word)),
-    );
-    state.updatedAt = new Date().toISOString();
-    writeState(state);
-    emit();
-    return true;
+    return Boolean(changeState((state) => {
+      if (!state.records[id]) return false;
+      delete state.records[id];
+      state.history = state.history.filter((item) => recordId(item.deck, item.word) !== id);
+      state.updatedAt = new Date().toISOString();
+      return true;
+    }));
   }
 
   function clear(deck) {
     if (!deck) {
-      writeState(emptyState());
+      if (!writeState(emptyState())) return false;
       emit();
-      return;
+      return true;
     }
-    const state = sanitizeState(readState());
-    for (const [id, item] of Object.entries(state.records)) {
-      if (item.deck === deck) {
-        delete state.records[id];
+    return Boolean(changeState((state) => {
+      for (const [id, item] of Object.entries(state.records)) {
+        if (item.deck === deck) delete state.records[id];
       }
-    }
-    state.history = state.history.filter((item) => item.deck !== deck);
-    state.updatedAt = new Date().toISOString();
-    writeState(state);
-    emit();
+      state.history = state.history.filter((item) => item.deck !== deck);
+      state.updatedAt = new Date().toISOString();
+      return true;
+    }));
   }
 
   function exportJson() {
@@ -395,18 +517,38 @@
     const parsed = sanitizeState(incoming);
     const merge = options.merge !== false;
     const state = merge ? sanitizeState(readState()) : emptyState();
+    Object.assign(state.stars, parsed.stars);
     for (const [id, item] of Object.entries(parsed.records)) {
       const current = state.records[id];
-      if (!current || String(item.lastAt) >= String(current.lastAt)) {
-        state.records[id] = { ...item };
-      }
+      const latest = !current || String(item.lastAt) >= String(current.lastAt) ? item : current;
+      const older = latest === item ? current : item;
+      const record = { ...latest };
+      rememberDifficulty(record, older);
+      rememberStudyDays(record, [
+        ...splitStudyDays(older),
+        localDayKey(older?.firstAt),
+        localDayKey(older?.lastAt),
+      ]);
+      rememberKnownStudyDays(record, [...knownDays(latest), ...knownDays(older)]);
+      state.records[id] = record;
     }
-    const history = merge ? [...state.history, ...parsed.history] : parsed.history;
-    state.history = history
-      .filter((item) => item && item.word && STATUS_KEYS.includes(item.status))
-      .slice(-HISTORY_LIMIT);
+    // A date-only legacy log may contain several reviews with the same timestamp.
+    // Subtract only events already in this profile, keeping repeats inside the file.
+    const eventKey = (item) => JSON.stringify([item.deck, item.word, item.status, item.at]);
+    const counts = new Map();
+    for (const event of state.history) {
+      const key = eventKey(event);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    for (const event of parsed.history) {
+      const key = eventKey(event);
+      if (counts.get(key)) counts.set(key, counts.get(key) - 1);
+      else state.history.push(event);
+    }
+    state.history.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    trimHistory(state);
     state.updatedAt = new Date().toISOString();
-    writeState(state);
+    if (!writeState(state)) throw new Error("背词记录未能写入，请重试。");
     emit();
     return getSnapshot();
   }
@@ -422,18 +564,6 @@
     return () => listeners.delete(listener);
   }
 
-  // 换账号、或被别的标签页写过之后，订阅方要能重新算一遍。
-  if (window.iballAccounts?.onChange) {
-    try {
-      window.iballAccounts.onChange(() => {
-        memory = null;
-        memoryRaw = null;
-        emit();
-      });
-    } catch {
-      // 账号模块版本不匹配时忽略，本地记录照常。
-    }
-  }
   window.addEventListener("storage", (event) => {
     if (event?.key && String(event.key).includes(STORAGE_KEY)) {
       emit();
@@ -451,8 +581,10 @@
       return STATUS_BADGES[status] || STATUSES[status] || status || "";
     },
     getSnapshot,
+    setStar,
     getRecords,
     getRecord,
+    studyDaysByWord,
     summary,
     daily,
     record,

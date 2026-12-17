@@ -3,60 +3,77 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; media-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>个人学习站框架</title>
+  <meta name="description" content="A local-first English learning workspace for vocabulary, reading, listening, speaking and writing.">
+  <title>English Study Studio · 英语学习站</title>
   <link rel="stylesheet" href="./src/style.css">
   <script src="./src/vocab-recite-api.js" defer></script>
-  <script src="./src/exam-scores.js" defer></script>
   <script src="./src/study-core.js" defer></script>
-  <script src="./src/writing-grade.js" defer></script>
+  <script src="./vendor/compromise/compromise-two.js" defer></script>
+  <script src="./src/clause-core.js" defer></script>
+  <script src="./src/speaking-engine.js" defer></script>
   <script src="./src/app.js" defer></script>
 </head>
 <body>
-  <main>
-    <header>
-      <h1>个人学习站框架</h1>
-      <p>用自己准备的资料练习词汇、阅读、听力和写作。资料在当前页面读取，练习记录保存在浏览器。</p>
-      <label for="pack">打开本地学习资料 JSON</label>
-      <input id="pack" type="file" accept=".json,application/json">
-      <p id="pack-status" role="status"></p>
-    </header>
-    <nav aria-label="学习模块">
-      <a href="#vocabulary">词汇</a><a href="#reading">阅读与判题</a><a href="#listening">听力与跟读</a><a href="#writing">写作</a>
-    </nav>
-    <section id="vocabulary">
-      <h2>词汇</h2>
-      <p id="word-status" role="status"></p>
-      <div id="word-list">导入资料后显示词卡。</div>
-    </section>
-    <section id="reading">
-      <h2>阅读与判题</h2>
-      <p id="quiz-status" role="status"></p>
-      <div id="question-list">导入资料后显示练习。</div>
-    </section>
-    <section id="listening">
-      <h2>听力与跟读</h2>
-      <label for="audio-file">打开本地音频</label>
-      <input id="audio-file" type="file" accept="audio/*">
-      <audio id="player" controls hidden></audio>
-      <label for="reference">参考文本</label>
-      <textarea id="reference" rows="3" maxlength="1500"></textarea>
-      <label for="transcript">听写或跟读转写</label>
-      <textarea id="transcript" rows="3" maxlength="1500"></textarea>
-      <button id="compare" type="button">对照文本</button>
-      <p id="comparison" role="status"></p>
-    </section>
-    <section id="writing">
-      <h2>写作</h2>
-      <label for="writing-prompt">自己的写作要求</label>
-      <textarea id="writing-prompt" rows="3" maxlength="2000"></textarea>
-      <label for="draft">作文草稿</label>
-      <textarea id="draft" rows="7" maxlength="12000"></textarea>
-      <button id="grade" type="button">估算得分</button>
-      <p id="writing-result" role="status"></p>
-    </section>
-    <footer>个人学习用途。判题以本地答案为准，写作分数是规则估算。</footer>
-  </main>
+<main>
+  <header class="hero">
+    <p class="eyebrow">ENGLISH STUDY STUDIO</p>
+    <h1>每天学一点英语。<span>Make English a daily habit.</span></h1>
+    <p>单词、阅读、听说和写作，在一个浏览器工作台完成。<br>Vocabulary, reading, listening, speaking and writing in one workspace.</p>
+    <a class="primary" href="#vocabulary">开始学习 / Start learning</a>
+  </header>
+  <nav aria-label="学习模块 / Study modules">
+    <a href="#vocabulary">词汇 Vocabulary</a><a href="#reading">阅读 Reading</a><a href="#listening">听力 Listening</a>
+    <a href="#grammar">语法 Grammar</a><a href="#speaking">口语 Speaking</a><a href="#writing">写作 Writing</a>
+  </nav>
+  <section id="vocabulary">
+    <div class="section-head"><div><p class="eyebrow">01 / VOCABULARY</p><h2>词汇复习 / Vocabulary</h2></div><span id="word-status" role="status"></span></div>
+    <p class="muted">开源 ECDICT 词汇库，支持搜索、隐藏释义和复习标记。 / Open dictionary decks, search and track mastery.</p>
+    <div class="controls">
+      <label>词库 / Deck<select id="deck"><option value="core">基础与进阶 / Core</option><option value="extended">扩展词汇 / Extended</option><option value="custom">导入资料 / Imported</option></select></label>
+      <label>查找 / Search<input id="search" type="search" placeholder="word / 释义"></label>
+      <label>复习状态 / Status<select id="filter"><option value="">全部 / All</option><option value="new">未学 / New</option><option value="known">已会 / Known</option><option value="fuzzy">模糊 / Unsure</option><option value="unknown">不会 / Unknown</option><option value="repeated">反复不会 / Difficult</option></select></label>
+      <label class="check"><input id="reveal" type="checkbox">显示释义 / Show meanings</label>
+    </div>
+    <div id="word-list" class="word-grid" aria-live="polite"></div>
+    <div class="pager"><button type="button" id="previous">上一页 / Previous</button><span id="page"></span><button type="button" id="next">下一页 / Next</button></div>
+    <details><summary>备份与导入复习进度 / Backup and restore</summary>
+      <p>复习状态保存在当前浏览器；请自行备份。 / Progress is stored in this browser.</p>
+      <button type="button" id="backup">导出进度 / Export progress</button>
+      <label>导入进度 / Restore progress<input id="restore" type="file" accept=".json,application/json"></label><p id="backup-status" role="status"></p>
+    </details>
+  </section>
+  <section id="reading">
+    <p class="eyebrow">02 / READING</p><h2>阅读练习 / Reading practice</h2>
+    <p>导入自己有权使用的词汇和题目，支持本地判题。 / Import a study pack you have permission to use.</p>
+    <div class="controls"><label>本地 JSON / Local JSON<input id="pack" type="file" accept=".json,application/json"></label><button type="button" id="demo">示例练习 / Example pack</button><a href="./data/example.json" download>下载样例 / Download JSON</a></div>
+    <p id="pack-status" role="status"></p><div id="question-list"></div>
+  </section>
+  <section id="listening">
+    <p class="eyebrow">03 / LISTENING</p><h2>听力与跟读 / Listening and shadowing</h2>
+    <label>本地音频 / Local audio<input id="audio-file" type="file" accept="audio/*"></label>
+    <audio id="player" controls hidden></audio>
+    <div class="two"><label>参考文本 / Reference<textarea id="reference" rows="4" maxlength="1500"></textarea></label><label>转写 / Transcript<textarea id="transcript" rows="4" maxlength="1500"></textarea></label></div>
+    <button type="button" id="compare">对照文本 / Compare</button><p id="comparison" role="status"></p><div id="difference"></div>
+  </section>
+  <section id="grammar">
+    <p class="eyebrow">04 / GRAMMAR</p><h2>从句分析 / Clause analysis</h2>
+    <p class="muted">使用本地词性标注与规则给出从句线索。 / Local heuristic analysis of English clauses.</p>
+    <label>英文句子 / Sentence<textarea id="sentence" rows="3" maxlength="1500">The book that I borrowed from the library was interesting.</textarea></label>
+    <button type="button" id="analyze">分析 / Analyze</button><div id="clauses" aria-live="polite"></div>
+  </section>
+  <section id="speaking">
+    <p class="eyebrow">05 / SPEAKING</p><h2>口语对话 / Conversation practice</h2>
+    <p class="muted">本地规则对话伙伴，无需账号或模型 API。 / Rule-based conversation partner.</p>
+    <div id="chat" aria-live="polite"></div>
+    <form id="conversation"><label>用英语回复 / Your reply<input id="reply" maxlength="500" required autocomplete="off"></label><button>发送 / Send</button><button type="button" id="restart">重新开始 / Restart</button></form>
+  </section>
+  <section id="writing">
+    <p class="eyebrow">06 / WRITING</p><h2>写作练习 / Writing practice</h2>
+    <label>写作主题 / Prompt<input id="writing-prompt" maxlength="2000" placeholder="Describe a meaningful daily habit."></label>
+    <label>草稿 / Draft<textarea id="draft" rows="7" maxlength="12000"></textarea></label>
+    <button type="button" id="grade">检查文本 / Review</button><p id="writing-result" role="status"></p>
+  </section>
+  <footer>个人英语学习站 · English Study Studio <span>浏览器本地练习 / Local-first practice</span></footer>
+</main>
 </body>
 </html>
